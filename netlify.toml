@@ -3,7 +3,7 @@
   publish = "frontend/dist"
   functions = "netlify/functions"
 
-[functions]
+[[functions]]
   included_files = ["backend/**"]
 
 [[redirects]]
