@@ -8,7 +8,7 @@ from services.feature_engineering import FEATURE_NAMES
 
 class AnomalyDetector:
     def __init__(self, contamination: float = 0.15):
-        self.model = IsolationForest(n_estimators=100, contamination=contamination, random_state=42)
+        self.model = IsolationForest(n_estimators=50, contamination=contamination, n_jobs=1, random_state=42)
         self._fitted = False
 
     def fit(self, X: np.ndarray) -> None:

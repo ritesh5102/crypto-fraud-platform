@@ -17,7 +17,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: |
           cd backend
-          python -c "from api.routes import seed_initial_data; seed_initial_data(); print('ok')"
+          python -m unittest discover -s tests -v
 
   frontend:
     runs-on: ubuntu-latest

@@ -57,8 +57,22 @@ class WalletGraphAnalyzer:
     def to_visualization(self, max_nodes: int = 40) -> dict[str, Any]:
         ranked = sorted(self.graph.nodes(), key=lambda n: self.graph.degree(n), reverse=True)[:max_nodes]
         node_set = set(ranked)
-        nodes = [{"id": n, "label": f"{n[:6]}...{n[-4:]}", "degree": self.graph.degree(n),
-                  "risk": round(self.wallet_risk(n)[0], 2)} for n in ranked]
+        nodes = []
+        for n in ranked:
+            risk, flags = self.wallet_risk(n)
+            ndata = self.graph.nodes[n]
+            nodes.append({
+                "id": n,
+                "label": f"{n[:6]}...{n[-4:]}",
+                "degree": self.graph.degree(n),
+                "in_degree": self.graph.in_degree(n),
+                "out_degree": self.graph.out_degree(n),
+                "tx_count": ndata.get("tx_count", 0),
+                "total_in": round(ndata.get("total_in", 0.0), 2),
+                "total_out": round(ndata.get("total_out", 0.0), 2),
+                "risk": round(risk, 2),
+                "flags": flags,
+            })
         edges = [{"source": u, "target": v, "weight": round(d.get("weight", 0), 2), "count": d.get("count", 1)}
                  for u, v, d in self.graph.edges(data=True) if u in node_set and v in node_set]
         return {"nodes": nodes, "edges": edges, "clusters": self.suspicious_clusters()}

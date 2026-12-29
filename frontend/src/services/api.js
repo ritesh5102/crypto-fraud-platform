@@ -1,35 +1,116 @@
-const API_BASE = import.meta.env.VITE_API_URL || ''
+const RAW_API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+export const API_BASE = RAW_API_URL.endsWith('/api') ? RAW_API_URL.slice(0, -4) : RAW_API_URL
 
 export async function fetchJSON(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...options.headers },
-    ...options,
-  })
-  if (!res.ok) throw new Error(`API ${res.status}`)
-  return res.json()
+  const controller = new AbortController()
+  const timeoutMs = options.timeoutMs ?? 15000
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      headers: { 'Content-Type': 'application/json', ...options.headers },
+      signal: controller.signal,
+      ...options,
+    })
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase()
+    if (contentType.includes('text/html')) {
+      throw new Error(
+        'Received HTML instead of JSON from API. Verify VITE_API_URL points to the deployed FastAPI backend.'
+      )
+    }
+
+    if (!res.ok) {
+      let detail = `API error ${res.status}`
+      try {
+        const body = await res.json()
+        if (body?.detail) detail = `${detail}: ${body.detail}`
+      } catch {}
+      throw new Error(detail)
+    }
+
+    return await res.json()
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('Request timed out (backend may be waking up on Render Free). Retry in a few seconds.')
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const api = {
   health: () => fetchJSON('/api/health'),
   livePrice: (s = 'BTC/USDT') => fetchJSON(`/api/live-price?symbol=${encodeURIComponent(s)}`),
-  transactions: (limit = 50, risk = '') => {
+  transactions: (limit = 50, risk = '', symbol = '', search = '') => {
     const q = new URLSearchParams({ limit })
     if (risk) q.set('risk', risk)
+    if (symbol) q.set('symbol', symbol)
+    if (search) q.set('search', search)
     return fetchJSON(`/api/transactions?${q}`)
   },
+  analyze: (payload) => fetchJSON('/api/analyze', { method: 'POST', body: JSON.stringify(payload) }),
   analyzeBatch: (n = 5) => fetchJSON(`/api/analyze/batch?count=${n}`, { method: 'POST' }),
-  fraudAlerts: (limit = 30) => fetchJSON(`/api/fraud-alerts?limit=${limit}`),
+  fraudAlerts: (limit = 30, risk = '', search = '') => {
+    const q = new URLSearchParams({ limit })
+    if (risk) q.set('risk', risk)
+    if (search) q.set('search', search)
+    return fetchJSON(`/api/fraud-alerts?${q}`)
+  },
   graph: () => fetchJSON('/api/graph'),
   analytics: () => fetchJSON('/api/analytics'),
-  exportCsv: (risk = '') => `${API_BASE}/api/export/csv${risk ? `?risk=${risk}` : ''}`,
+  exportCsv: (risk = '', symbol = '', search = '') => {
+    const q = new URLSearchParams()
+    if (risk) q.set('risk', risk)
+    if (symbol) q.set('symbol', symbol)
+    if (search) q.set('search', search)
+    const qs = q.toString()
+    return `${API_BASE}/api/export/csv${qs ? `?${qs}` : ''}`
+  },
+  exportAlertsCsv: (risk = '') => {
+    const q = new URLSearchParams()
+    if (risk) q.set('risk', risk)
+    const qs = q.toString()
+    return `${API_BASE}/api/export/alerts-csv${qs ? `?${qs}` : ''}`
+  },
 }
 
-export function createAlertWebSocket(onMessage) {
+export function resolveWsHost() {
+  const explicit = (import.meta.env.VITE_WS_HOST || '').trim().replace(/\/+$/, '')
+  if (explicit) return explicit
+  if (API_BASE.startsWith('https://')) return `wss://${API_BASE.slice(8)}`
+  if (API_BASE.startsWith('http://')) return `ws://${API_BASE.slice(7)}`
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const host = import.meta.env.VITE_WS_HOST || `${proto}//${window.location.host}`
-  const ws = new WebSocket(`${host}/ws/alerts`)
-  ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)) } catch {} }
-  ws.onopen = () => { ws._ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000) }
-  ws.onclose = () => clearInterval(ws._ping)
+  return `${proto}//${window.location.host}`
+}
+
+export function createAlertWebSocket(onMessage, onStatus) {
+  const host = resolveWsHost()
+  let ws
+  try {
+    onStatus?.('connecting')
+    ws = new WebSocket(`${host}/ws/alerts`)
+  } catch {
+    onStatus?.('disconnected')
+    return { close: () => {} }
+  }
+
+  ws.onmessage = (e) => {
+    try {
+      onMessage(JSON.parse(e.data))
+    } catch {}
+  }
+  ws.onopen = () => {
+    onStatus?.('connected')
+    ws._ping = setInterval(() => {
+      if (ws.readyState === 1) ws.send('ping')
+    }, 30000)
+  }
+  ws.onerror = () => onStatus?.('disconnected')
+  ws.onclose = () => {
+    clearInterval(ws._ping)
+    onStatus?.('disconnected')
+  }
   return ws
 }

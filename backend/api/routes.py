@@ -5,16 +5,24 @@ import io
 import logging
 from typing import Optional
 
+# pyrefly: ignore [missing-import]
 from fastapi import APIRouter, Query, Request
+# pyrefly: ignore [missing-import]
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+# pyrefly: ignore [missing-import]
 from slowapi import Limiter
+# pyrefly: ignore [missing-import]
 from slowapi.util import get_remote_address
 
 from config import get_settings
 from database import mongodb
 from services.anomaly_detection import AnomalyDetector
-from services.data_service import fetch_live_price, fetch_price_history, generate_batch, generate_mock_transaction
+from services.data_service import (
+    fetch_live_price,
+    fetch_price_history_with_meta,
+    generate_batch,
+)
 from services.feature_engineering import extract_features
 from services.fraud_model import fraud_model, _generate_synthetic_data
 from services.graph_analysis import graph_analyzer
@@ -26,47 +34,48 @@ limiter = Limiter(key_func=get_remote_address)
 router = APIRouter(prefix="/api")
 
 _anomaly_detector = AnomalyDetector()
-_in_memory_tx: list[dict] = []
-_in_memory_alerts: list[dict] = []
+in_memory_tx: list[dict] = []
+in_memory_alerts: list[dict] = []
 
 
 def _init_ml():
     fraud_model.ensure_trained()
-    import numpy as np
-    X, _ = _generate_synthetic_data(500)
+    X, _ = _generate_synthetic_data(400)
     _anomaly_detector.fit(X)
 
 
 def seed_initial_data():
     _init_ml()
-    for tx in generate_batch(30, fraud_bias=0.3):
-        _analyze_transaction(tx)
-    logger.info("Seeded %d transactions", len(_in_memory_tx))
+    if in_memory_tx:
+        return
+    for tx in generate_batch(20, fraud_bias=0.3):
+        analyze_transaction(tx)
+    logger.info("Seeded %d simulated transactions", len(in_memory_tx))
 
 
 def _store_tx(record: dict) -> None:
-    _in_memory_tx.insert(0, record)
-    if len(_in_memory_tx) > 500:
-        _in_memory_tx.pop()
+    in_memory_tx.insert(0, record)
+    if len(in_memory_tx) > 500:
+        in_memory_tx.pop()
     try:
         if mongodb.ping():
-            mongodb.insert_transaction(record)
+            mongodb.insert_transaction(dict(record))
     except Exception as e:
         logger.debug("MongoDB insert skipped: %s", e)
 
 
 def _store_alert(alert: dict) -> None:
-    _in_memory_alerts.insert(0, alert)
-    if len(_in_memory_alerts) > 200:
-        _in_memory_alerts.pop()
+    in_memory_alerts.insert(0, alert)
+    if len(in_memory_alerts) > 200:
+        in_memory_alerts.pop()
     try:
         if mongodb.ping():
-            mongodb.insert_alert(alert)
+            mongodb.insert_alert(dict(alert))
     except Exception:
         pass
 
 
-def _analyze_transaction(tx: dict) -> dict:
+def analyze_transaction(tx: dict) -> dict:
     features = extract_features(tx)
     feat_arr, feat_dict = features.to_array(), features.to_dict()
     fraud_prob = fraud_model.predict_proba(feat_arr)
@@ -78,14 +87,22 @@ def _analyze_transaction(tx: dict) -> dict:
     _store_tx(record)
     if result["risk_level"] in ("high", "medium") and result["risk_score"] >= 40:
         alert = {
-            "alert_id": f"alert_{tx['transaction_id']}", "transaction_id": tx["transaction_id"],
-            "risk_score": result["risk_score"], "risk_level": result["risk_level"],
+            "alert_id": f"alert_{tx['transaction_id']}",
+            "transaction_id": tx["transaction_id"],
+            "risk_score": result["risk_score"],
+            "risk_level": result["risk_level"],
             "message": result["explanations"][0] if result["explanations"] else "Suspicious activity",
-            "wallet_from": tx["wallet_from"], "amount": tx["amount"], "symbol": tx.get("symbol", "BTC"),
+            "explanations": result["explanations"],
+            "wallet_from": tx["wallet_from"],
+            "wallet_to": tx["wallet_to"],
+            "amount": tx["amount"],
+            "symbol": tx.get("symbol", "BTC"),
             "timestamp": utc_now_iso(),
+            "is_simulated": record.get("is_simulated", False),
+            "data_origin": record.get("data_origin", "simulated"),
         }
         _store_alert(alert)
-        result["alert"] = alert
+        record["alert"] = alert
     return record
 
 
@@ -101,31 +118,78 @@ class AnalyzeRequest(BaseModel):
     time_gap_hours: float = 24.0
 
 
+def _filter_transactions(
+    items: list[dict],
+    risk: Optional[str] = None,
+    symbol: Optional[str] = None,
+    search: Optional[str] = None,
+) -> list[dict]:
+    filtered = items
+    if risk in ("high", "medium", "low"):
+        filtered = [t for t in filtered if t.get("risk_level") == risk]
+    if symbol:
+        sym_upper = symbol.strip().upper()
+        filtered = [t for t in filtered if str(t.get("symbol", "")).upper() == sym_upper]
+    if search:
+        q = search.strip().lower()
+        filtered = [
+            t for t in filtered
+            if q in str(t.get("transaction_id", "")).lower()
+            or q in str(t.get("wallet_from", "")).lower()
+            or q in str(t.get("wallet_to", "")).lower()
+            or any(q in str(exp).lower() for exp in t.get("explanations", []))
+        ]
+    return filtered
+
+
 @router.get("/health")
 async def health():
-    return {"status": "ok", "mongodb": mongodb.ping(), "transactions_cached": len(_in_memory_tx),
-            "environment": get_settings().environment, "timestamp": utc_now_iso()}
+    settings = get_settings()
+    storage = mongodb.get_storage_status()
+    return {
+        "status": "ok",
+        "mongodb": storage["connected"],
+        "storage": storage,
+        "demo_mode": settings.demo_mode,
+        "transactions_cached": len(in_memory_tx),
+        "alerts_cached": len(in_memory_alerts),
+        "environment": settings.environment,
+        "timestamp": utc_now_iso(),
+    }
 
 
 @router.get("/live-price")
 @limiter.limit("60/minute")
 async def live_price(request: Request, symbol: str = Query("BTC/USDT")):
-    return {"current": fetch_live_price(symbol), "history": fetch_price_history(symbol, 24)}
+    current = fetch_live_price(symbol)
+    history, history_source, history_simulated = fetch_price_history_with_meta(symbol, 24)
+    return {
+        "current": current,
+        "history": history,
+        "history_source": history_source,
+        "history_is_simulated": history_simulated,
+    }
 
 
 @router.get("/transactions")
-async def transactions(limit: int = Query(50, ge=1, le=200), risk: Optional[str] = Query(None)):
+async def transactions(
+    limit: int = Query(50, ge=1, le=200),
+    risk: Optional[str] = Query(None),
+    symbol: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+):
+    source = "in_memory"
+    items = in_memory_tx
     try:
         if mongodb.ping():
-            data = mongodb.get_transactions(limit, risk)
+            data = mongodb.get_transactions(max(limit, 200), risk)
             if data:
-                return {"transactions": data, "count": len(data)}
+                items = data
+                source = "mongodb"
     except Exception:
         pass
-    txs = _in_memory_tx[:limit]
-    if risk:
-        txs = [t for t in txs if t.get("risk_level") == risk]
-    return {"transactions": txs, "count": len(txs)}
+    filtered = _filter_transactions(items, risk=risk, symbol=symbol, search=search)
+    return {"transactions": filtered[:limit], "count": len(filtered[:limit]), "total_matched": len(filtered), "source": source}
 
 
 @router.post("/analyze")
@@ -135,29 +199,51 @@ async def analyze(request: Request, body: AnalyzeRequest):
         "transaction_id": body.transaction_id or generate_tx_id(),
         "wallet_from": body.wallet_from or "0x" + "a" * 40,
         "wallet_to": body.wallet_to or "0x" + "b" * 40,
-        "amount": body.amount, "symbol": body.symbol, "frequency": body.frequency,
-        "wallet_age_days": body.wallet_age_days, "num_receivers": body.num_receivers,
-        "time_gap_hours": body.time_gap_hours, "timestamp": utc_now_iso(),
+        "amount": body.amount,
+        "symbol": body.symbol,
+        "frequency": body.frequency,
+        "wallet_age_days": body.wallet_age_days,
+        "num_receivers": body.num_receivers,
+        "time_gap_hours": body.time_gap_hours,
+        "timestamp": utc_now_iso(),
+        "is_simulated": False,
+        "data_origin": "user_submitted",
     }
-    return _analyze_transaction(tx)
+    return analyze_transaction(tx)
 
 
 @router.post("/analyze/batch")
 async def analyze_batch(count: int = Query(5, ge=1, le=20)):
-    results = [_analyze_transaction(tx) for tx in generate_batch(count)]
-    return {"analyzed": len(results), "transactions": results}
+    results = [analyze_transaction(tx) for tx in generate_batch(count)]
+    return {"analyzed": len(results), "is_simulated": True, "transactions": results}
 
 
 @router.get("/fraud-alerts")
-async def fraud_alerts(limit: int = Query(30, ge=1, le=100)):
+async def fraud_alerts(
+    limit: int = Query(30, ge=1, le=100),
+    risk: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+):
+    items = in_memory_alerts
     try:
         if mongodb.ping():
-            data = mongodb.get_alerts(limit)
+            data = mongodb.get_alerts(max(limit, 100))
             if data:
-                return {"alerts": data, "count": len(data)}
+                items = data
     except Exception:
         pass
-    return {"alerts": _in_memory_alerts[:limit], "count": min(len(_in_memory_alerts), limit)}
+    if risk in ("high", "medium", "low"):
+        items = [a for a in items if a.get("risk_level") == risk]
+    if search:
+        q = search.strip().lower()
+        items = [
+            a for a in items
+            if q in str(a.get("alert_id", "")).lower()
+            or q in str(a.get("transaction_id", "")).lower()
+            or q in str(a.get("wallet_from", "")).lower()
+            or q in str(a.get("message", "")).lower()
+        ]
+    return {"alerts": items[:limit], "count": len(items[:limit]), "total_matched": len(items)}
 
 
 @router.get("/graph")
@@ -167,7 +253,7 @@ async def wallet_graph():
 
 @router.get("/analytics")
 async def analytics():
-    txs = _in_memory_tx or []
+    txs = in_memory_tx or []
     if not txs:
         return {"fraud_vs_safe": [], "risk_distribution": [], "avg_risk": 0, "total_transactions": 0}
     fraud = sum(1 for t in txs if t.get("risk_level") == "high")
@@ -179,24 +265,65 @@ async def analytics():
         key = "81-100" if s > 80 else "61-80" if s > 60 else "41-60" if s > 40 else "21-40" if s > 20 else "0-20"
         buckets[key] += 1
     return {
-        "fraud_vs_safe": [{"name": "High Risk", "value": fraud}, {"name": "Medium Risk", "value": medium},
-                          {"name": "Low Risk", "value": safe}],
+        "fraud_vs_safe": [
+            {"name": "High Risk", "value": fraud},
+            {"name": "Medium Risk", "value": medium},
+            {"name": "Low Risk", "value": safe},
+        ],
         "risk_distribution": [{"range": k, "count": v} for k, v in buckets.items()],
         "avg_risk": round(sum(t.get("risk_score", 0) for t in txs) / len(txs), 2),
         "total_transactions": len(txs),
+        "simulated_transactions": sum(1 for t in txs if t.get("is_simulated", True)),
     }
 
 
 @router.get("/export/csv")
-async def export_csv(risk: Optional[str] = None):
-    txs = [t for t in _in_memory_tx if not risk or t.get("risk_level") == risk]
+async def export_csv(
+    risk: Optional[str] = None,
+    symbol: Optional[str] = None,
+    search: Optional[str] = None,
+):
+    txs = _filter_transactions(in_memory_tx, risk=risk, symbol=symbol, search=search)
     output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=[
-        "transaction_id", "wallet_from", "wallet_to", "amount", "symbol",
-        "risk_score", "risk_level", "fraud_probability", "timestamp",
-    ], extrasaction="ignore")
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "transaction_id", "wallet_from", "wallet_to", "amount", "symbol",
+            "risk_score", "risk_level", "fraud_probability", "anomaly_score",
+            "graph_risk", "data_origin", "primary_explanation", "timestamp",
+        ],
+        extrasaction="ignore",
+    )
     writer.writeheader()
-    writer.writerows(txs)
+    for tx in txs:
+        row = dict(tx)
+        row["primary_explanation"] = (tx.get("explanations") or [""])[0]
+        writer.writerow(row)
     output.seek(0)
-    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv",
-                             headers={"Content-Disposition": "attachment; filename=fraud_report.csv"})
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=fraud_transactions_report.csv"},
+    )
+
+
+@router.get("/export/alerts-csv")
+async def export_alerts_csv(risk: Optional[str] = None):
+    alerts = [a for a in in_memory_alerts if not risk or a.get("risk_level") == risk]
+    output = io.StringIO()
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "alert_id", "transaction_id", "risk_level", "risk_score",
+            "wallet_from", "amount", "symbol", "message", "data_origin", "timestamp",
+        ],
+        extrasaction="ignore",
+    )
+    writer.writeheader()
+    writer.writerows(alerts)
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=fraud_alerts_history.csv"},
+    )

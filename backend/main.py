@@ -6,18 +6,25 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+# pyrefly: ignore [missing-import]
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+# pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware
+# pyrefly: ignore [missing-import]
 from fastapi.middleware.gzip import GZipMiddleware
+# pyrefly: ignore [missing-import]
 from fastapi.responses import JSONResponse
+# pyrefly: ignore [missing-import]
 from slowapi import _rate_limit_exceeded_handler
+# pyrefly: ignore [missing-import]
 from slowapi.errors import RateLimitExceeded
+# pyrefly: ignore [missing-import]
 from slowapi.middleware import SlowAPIMiddleware
 
 BACKEND_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(BACKEND_ROOT))
 
-from api.routes import router, seed_initial_data, _analyze_transaction, _in_memory_alerts, limiter
+from api.routes import router, seed_initial_data, analyze_transaction, in_memory_alerts, limiter
 from api.websocket import ws_manager, alert_stream_task
 from config import get_settings
 from services.data_service import generate_mock_transaction
@@ -35,21 +42,18 @@ async def lifespan(app: FastAPI):
     logger.info("Starting %s [%s]", settings.app_name, settings.environment)
     seed_initial_data()
 
-    import os
-    if not os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
-        def produce_alert():
-            tx = generate_mock_transaction(fraud_bias=0.35)
-            return _analyze_transaction(tx).get("alert")
+    def produce_alert():
+        tx = generate_mock_transaction(fraud_bias=0.35)
+        analyzed = analyze_transaction(tx)
+        return analyzed.get("alert")
 
-        task = asyncio.create_task(alert_stream_task(produce_alert, interval=settings.ws_alert_interval))
-        yield
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-    else:
-        yield
+    task = asyncio.create_task(alert_stream_task(produce_alert, interval=settings.ws_alert_interval))
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
     logger.info("Shutdown complete")
 
 
@@ -102,14 +106,15 @@ async def root():
 @app.get("/health")
 async def health_root():
     from database import mongodb
-    return {"status": "ok", "mongodb": mongodb.ping()}
+    storage = mongodb.get_storage_status()
+    return {"status": "ok", "mongodb": storage["connected"], "storage": storage}
 
 
 @app.websocket("/ws/alerts")
 async def websocket_alerts(websocket: WebSocket):
     await ws_manager.connect(websocket)
     try:
-        await websocket.send_json({"type": "connected", "alerts_count": len(_in_memory_alerts)})
+        await websocket.send_json({"type": "connected", "alerts_count": len(in_memory_alerts)})
         while True:
             if await websocket.receive_text() == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -118,5 +123,6 @@ async def websocket_alerts(websocket: WebSocket):
 
 
 if __name__ == "__main__":
+    # pyrefly: ignore [missing-import]
     import uvicorn
     uvicorn.run("main:app", host=settings.host, port=settings.port, reload=not settings.is_production)

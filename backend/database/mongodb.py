@@ -1,43 +1,86 @@
 """MongoDB connection and collection helpers."""
 
-from typing import Any, Optional
-
-from pymongo import MongoClient
-from pymongo.collection import Collection
-from pymongo.database import Database
+import logging
+import time
+from typing import TYPE_CHECKING, Any, Optional
 
 from config import get_settings
 from utils.helpers import to_json_safe
 
-_client: Optional[MongoClient] = None
-_db: Optional[Database] = None
+if TYPE_CHECKING:
+    from pymongo import MongoClient
+    from pymongo.collection import Collection
+    from pymongo.database import Database
+
+logger = logging.getLogger(__name__)
+
+_client: Optional[Any] = None
+_db: Optional[Any] = None
+_last_failure_ts: float = 0.0
+_last_error: Optional[str] = None
 
 
-def get_client() -> MongoClient:
+def get_client() -> "MongoClient":
     global _client
     if _client is None:
+        from pymongo import MongoClient
         settings = get_settings()
-        _client = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=3000)
+        _client = MongoClient(
+            settings.mongo_uri,
+            serverSelectionTimeoutMS=settings.mongo_timeout_ms,
+            connectTimeoutMS=settings.mongo_timeout_ms,
+            socketTimeoutMS=2000,
+        )
     return _client
 
 
-def get_db() -> Database:
+def get_db() -> "Database":
     global _db
     if _db is None:
         _db = get_client()[get_settings().mongo_db]
     return _db
 
 
-def get_collection(name: str) -> Collection:
+def get_collection(name: str) -> "Collection":
     return get_db()[name]
 
 
 def ping() -> bool:
+    """Check MongoDB availability without blocking repeatedly when offline or in demo mode."""
+    global _last_failure_ts, _last_error
+    settings = get_settings()
+    if settings.demo_mode or not settings.mongo_uri:
+        return False
+
+    now = time.monotonic()
+    if _last_failure_ts and (now - _last_failure_ts) < settings.mongo_retry_cooldown_sec:
+        return False
+
     try:
         get_client().admin.command("ping")
+        _last_failure_ts = 0.0
+        _last_error = None
         return True
-    except Exception:
+    except Exception as exc:
+        _last_failure_ts = now
+        _last_error = str(exc)
+        logger.warning("MongoDB unavailable; using in-memory fallback for %.0fs (%s)",
+                       settings.mongo_retry_cooldown_sec, exc)
         return False
+
+
+def get_storage_status() -> dict[str, Any]:
+    """Return explicit persistence mode for health and UI transparency."""
+    settings = get_settings()
+    if settings.demo_mode:
+        return {"mode": "demo", "connected": False, "persistent": False}
+    connected = ping()
+    return {
+        "mode": "mongodb" if connected else "in_memory_fallback",
+        "connected": connected,
+        "persistent": connected,
+        "reason": None if connected else (_last_error or "MongoDB unreachable"),
+    }
 
 
 def insert_transaction(doc: dict[str, Any]) -> str:

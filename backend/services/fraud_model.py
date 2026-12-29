@@ -33,13 +33,13 @@ def _generate_synthetic_data(n: int = 2000) -> tuple[np.ndarray, np.ndarray]:
 
 class FraudModelEnsemble:
     def __init__(self):
-        self.rf = RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42)
-        self.xgb = XGBClassifier(n_estimators=100, max_depth=6, learning_rate=0.1,
-                                 eval_metric="logloss", random_state=42)
+        self.rf = RandomForestClassifier(n_estimators=50, max_depth=10, n_jobs=1, random_state=42)
+        self.xgb = XGBClassifier(n_estimators=50, max_depth=5, learning_rate=0.1,
+                                 n_jobs=1, eval_metric="logloss", random_state=42)
         self._trained = False
 
     def train(self) -> dict:
-        X, y = _generate_synthetic_data(3000)
+        X, y = _generate_synthetic_data(1200)
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
         self.rf.fit(X_train, y_train)
         self.xgb.fit(X_train, y_train)

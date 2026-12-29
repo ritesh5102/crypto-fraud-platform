@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: crypto-fraud-intel-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: ENVIRONMENT
+        value: production
+      - key: DEMO_MODE
+        value: "true"
+      - key: CORS_ORIGINS
+        value: https://cryptofraudanalysis.netlify.app,http://localhost:5173
+      - key: RATE_LIMIT
+        value: 60/minute
