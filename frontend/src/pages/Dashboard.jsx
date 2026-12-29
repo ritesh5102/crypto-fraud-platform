@@ -13,6 +13,12 @@ const EMPTY_FORM = {
   time_gap_hours: '0.2',
 }
 
+const SAMPLE_WALLETS = [
+  { label: 'ETH Sanctioned Example', address: '0x098b716b8aaf21512996dc57eb0615e2383e2f96' },
+  { label: 'ETH Public Address', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' },
+  { label: 'BTC Public Address', address: 'bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97' },
+]
+
 export default function Dashboard() {
   const [price, setPrice] = useState(null)
   const [history, setHistory] = useState([])
@@ -27,7 +33,11 @@ export default function Dashboard() {
   const [error, setError] = useState(null)
   const [wsStatus, setWsStatus] = useState('disconnected')
 
-  const [showAnalyzer, setShowAnalyzer] = useState(false)
+  const [activeTool, setActiveTool] = useState(null) // 'wallet' | 'custom' | null
+  const [walletAddr, setWalletAddr] = useState('')
+  const [walletLoading, setWalletLoading] = useState(false)
+  const [walletResult, setWalletResult] = useState(null)
+
   const [form, setForm] = useState(EMPTY_FORM)
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisResult, setAnalysisResult] = useState(null)
@@ -92,6 +102,22 @@ export default function Dashboard() {
     }
   }
 
+  const handleWalletScan = async (e) => {
+    e.preventDefault()
+    if (!walletAddr.trim()) return
+    setWalletLoading(true)
+    setError(null)
+    try {
+      const res = await api.analyzeWallet(walletAddr.trim())
+      setWalletResult(res)
+      await load()
+    } catch (err) {
+      setError(err.message || 'On-chain wallet lookup failed')
+    } finally {
+      setWalletLoading(false)
+    }
+  }
+
   const handleAnalyzeCustom = async (e) => {
     e.preventDefault()
     setAnalyzing(true)
@@ -122,7 +148,7 @@ export default function Dashboard() {
         <div>
           <h2 className="text-2xl font-bold">Fraud Intelligence Dashboard</h2>
           <p className="text-xs text-gray-400 mt-1">
-            Market prices use live public feeds when reachable; transaction stream & alerts run on simulated demo activity unless submitted manually.
+            Market prices and wallet lookups use live public feeds; background stream transactions are clearly tagged as simulated.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -139,10 +165,17 @@ export default function Dashboard() {
           </select>
           <button
             type="button"
-            className="btn-ghost text-sm"
-            onClick={() => setShowAnalyzer(v => !v)}
+            className={`text-sm ${activeTool === 'wallet' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setActiveTool(t => (t === 'wallet' ? null : 'wallet'))}
           >
-            {showAnalyzer ? 'Hide Analyzer' : 'Score Custom TX'}
+            Inspect Real Wallet
+          </button>
+          <button
+            type="button"
+            className={`text-sm ${activeTool === 'custom' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setActiveTool(t => (t === 'custom' ? null : 'custom'))}
+          >
+            Score Custom TX
           </button>
           <button
             type="button"
@@ -167,7 +200,69 @@ export default function Dashboard() {
         </div>
       )}
 
-      {showAnalyzer && (
+      {activeTool === 'wallet' && (
+        <form onSubmit={handleWalletScan} className="card space-y-4">
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <h3 className="font-semibold">Live On-Chain Wallet Screening (BTC &amp; ETH)</h3>
+              <p className="text-xs text-gray-400">
+                Fetches live explorer history (Mempool.space / Blockscout), checks OFAC/exploit lists, and runs the ML risk pipeline.
+              </p>
+            </div>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300">On-Chain Live</span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={walletAddr}
+              onChange={e => setWalletAddr(e.target.value)}
+              placeholder="Paste ETH (0x...) or BTC (bc1.../1.../3...) wallet address"
+              className="flex-1 min-w-[240px] px-3 py-2 text-sm mono rounded-lg bg-surface border border-white/10 text-gray-100 focus:outline-none focus:border-accent"
+              required
+            />
+            <button type="submit" disabled={walletLoading} className="btn-primary text-sm disabled:opacity-60">
+              {walletLoading ? 'Querying Chain…' : 'Analyze Wallet'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="text-gray-500">Quick test:</span>
+            {SAMPLE_WALLETS.map(s => (
+              <button
+                key={s.address}
+                type="button"
+                onClick={() => setWalletAddr(s.address)}
+                className="px-2 py-0.5 rounded border border-white/10 text-gray-300 hover:bg-surface-hover"
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          {walletResult && (
+            <div className="p-3 rounded-lg bg-surface/70 border border-white/10 space-y-2 text-xs">
+              <div className="flex flex-wrap justify-between items-center gap-2">
+                <span className="font-bold text-sm">
+                  Risk Score: {walletResult.risk_score} ({walletResult.risk_level?.toUpperCase()})
+                </span>
+                <span className="mono text-gray-400">
+                  {walletResult.onchain_summary?.chain} · {walletResult.onchain_summary?.explorer} ·{' '}
+                  {walletResult.onchain_summary?.balance_native} {walletResult.onchain_summary?.chain} ·{' '}
+                  {walletResult.onchain_summary?.total_transactions} total TXs
+                </span>
+              </div>
+              <ul className="list-disc list-inside text-gray-300 space-y-0.5">
+                {(walletResult.explanations || []).map((exp, idx) => (
+                  <li key={idx}>{exp}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </form>
+      )}
+
+      {activeTool === 'custom' && (
         <form onSubmit={handleAnalyzeCustom} className="card space-y-4">
           <div className="flex justify-between items-center">
             <h3 className="font-semibold">Score Custom Transaction (Real ML Inference)</h3>
@@ -256,9 +351,7 @@ export default function Dashboard() {
                 <span className="font-bold">
                   Risk Score: {analysisResult.risk_score} ({analysisResult.risk_level.toUpperCase()})
                 </span>
-                <span className="text-gray-400">
-                  · {analysisResult.explanations?.[0]}
-                </span>
+                <span className="text-gray-400">· {analysisResult.explanations?.[0]}</span>
               </div>
             )}
           </div>
@@ -315,9 +408,7 @@ export default function Dashboard() {
 
         <div className="card flex flex-col items-center justify-center gap-2">
           <RiskMeter score={avgRisk} />
-          <p className="text-[11px] text-gray-500 text-center">
-            Avg Portfolio Risk (Demo Stream)
-          </p>
+          <p className="text-[11px] text-gray-500 text-center">Avg Portfolio Risk</p>
         </div>
       </div>
 

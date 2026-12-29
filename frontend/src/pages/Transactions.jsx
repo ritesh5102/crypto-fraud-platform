@@ -99,7 +99,19 @@ export default function Transactions() {
             <tbody>
               {txs.map(tx => {
                 const isOpen = expandedId === tx.transaction_id
-                const isSim = tx.is_simulated !== false && tx.data_origin !== 'user_submitted'
+                const origin = tx.data_origin || (tx.is_simulated === false ? 'user_submitted' : 'simulated')
+                const originLabel =
+                  origin === 'onchain_live'
+                    ? 'On-Chain Live'
+                    : origin === 'user_submitted'
+                      ? 'User Submitted'
+                      : 'Simulated'
+                const originBadgeClass =
+                  origin === 'onchain_live'
+                    ? 'bg-sky-500/15 text-sky-300'
+                    : origin === 'user_submitted'
+                      ? 'bg-accent/15 text-accent'
+                      : 'bg-white/5 text-gray-400'
                 const badgeColor =
                   tx.risk_level === 'high'
                     ? 'text-accent-danger'
@@ -116,12 +128,8 @@ export default function Transactions() {
                     >
                       <td className="py-2.5 pr-3">
                         <div className="mono text-xs text-gray-200">{tx.transaction_id?.slice(0, 14)}</div>
-                        <span
-                          className={`inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded ${
-                            isSim ? 'bg-white/5 text-gray-400' : 'bg-accent/15 text-accent'
-                          }`}
-                        >
-                          {isSim ? 'Simulated' : 'User Submitted'}
+                        <span className={`inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded ${originBadgeClass}`}>
+                          {originLabel}
                         </span>
                       </td>
                       <td className="py-2.5 pr-3 mono">

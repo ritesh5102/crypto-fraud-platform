@@ -18,6 +18,7 @@ _client: Optional[Any] = None
 _db: Optional[Any] = None
 _last_failure_ts: float = 0.0
 _last_error: Optional[str] = None
+_indexes_ready: bool = False
 
 
 def get_client() -> "MongoClient":
@@ -45,6 +46,25 @@ def get_collection(name: str) -> "Collection":
     return get_db()[name]
 
 
+def ensure_indexes() -> None:
+    """Create MongoDB query indexes once per process without altering existing data."""
+    global _indexes_ready
+    if _indexes_ready:
+        return
+    try:
+        from pymongo import DESCENDING
+        tx_col = get_collection("transactions")
+        tx_col.create_index([("timestamp", DESCENDING)])
+        tx_col.create_index("risk_level")
+        tx_col.create_index("wallet_from")
+        alert_col = get_collection("fraud_alerts")
+        alert_col.create_index([("timestamp", DESCENDING)])
+        alert_col.create_index("risk_level")
+        _indexes_ready = True
+    except Exception as exc:
+        logger.debug("MongoDB index creation skipped: %s", exc)
+
+
 def ping() -> bool:
     """Check MongoDB availability without blocking repeatedly when offline or in demo mode."""
     global _last_failure_ts, _last_error
@@ -60,6 +80,7 @@ def ping() -> bool:
         get_client().admin.command("ping")
         _last_failure_ts = 0.0
         _last_error = None
+        ensure_indexes()
         return True
     except Exception as exc:
         _last_failure_ts = now

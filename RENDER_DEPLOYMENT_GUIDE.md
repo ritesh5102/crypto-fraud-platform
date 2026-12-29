@@ -15,7 +15,7 @@ You can use **New -> Blueprint** (which reads `render.yaml`) or create a **Web S
 
 ### Render Environment Variables
 - `ENVIRONMENT` = `production`
-- `DEMO_MODE` = `true` *(or set `DEMO_MODE=false` + your MongoDB Atlas `MONGO_URI`)*
+- `DEMO_MODE` = `true` *(or set `DEMO_MODE=false` + your free MongoDB Atlas M0 `MONGO_URI` for persistent storage)*
 - `CORS_ORIGINS` = `https://cryptofraudanalysis.netlify.app,http://localhost:5173`
 - `RATE_LIMIT` = `60/minute`
 

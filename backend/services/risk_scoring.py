@@ -1,10 +1,17 @@
 """Composite risk scoring and human-readable explanations."""
 
-from typing import Any
+from typing import Any, Optional
 
 
-def compute_risk_score(fraud_probability: float, anomaly_score: float, graph_risk: float) -> float:
+def compute_risk_score(
+    fraud_probability: float,
+    anomaly_score: float,
+    graph_risk: float,
+    sanction_hits: Optional[list[dict[str, str]]] = None,
+) -> float:
     score = 0.5 * fraud_probability * 100 + 0.3 * anomaly_score * 100 + 0.2 * graph_risk * 100
+    if sanction_hits:
+        score = max(score, 90.0)
     return round(min(max(score, 0), 100), 2)
 
 
@@ -22,8 +29,17 @@ def build_risk_factors(
     anomaly_score: float,
     graph_risk: float,
     graph_flags: list[str],
+    sanction_hits: Optional[list[dict[str, str]]] = None,
 ) -> list[dict[str, str]]:
     factors: list[dict[str, str]] = []
+    for hit in sanction_hits or []:
+        factors.append({
+            "factor": "Known Flagged / Sanctioned Address",
+            "severity": "high",
+            "metric": hit.get("category", "Sanctioned"),
+            "detail": f"{hit.get('role', 'wallet').capitalize()} matched {hit.get('label')} ({hit.get('source')}).",
+        })
+
     freq = features.get("frequency", 0)
     age = features.get("wallet_age_days", 999)
     recv = features.get("num_receivers", 0)
@@ -104,15 +120,31 @@ def build_risk_factors(
     return factors[:6]
 
 
-def build_explanation(features: dict, fraud_probability: float, anomaly_score: float, graph_flags: list[str]) -> list[str]:
-    factors = build_risk_factors(features, fraud_probability, anomaly_score, 0.0, graph_flags)
+def build_explanation(
+    features: dict,
+    fraud_probability: float,
+    anomaly_score: float,
+    graph_flags: list[str],
+    sanction_hits: Optional[list[dict[str, str]]] = None,
+) -> list[str]:
+    factors = build_risk_factors(features, fraud_probability, anomaly_score, 0.0, graph_flags, sanction_hits)
     return [f"{f['factor']}: {f['detail']}" for f in factors]
 
 
-def analyze_result(tx, features, fraud_probability, anomaly_score, is_anomaly, graph_risk, graph_flags) -> dict[str, Any]:
-    risk_score = compute_risk_score(fraud_probability, anomaly_score, graph_risk)
+def analyze_result(
+    tx,
+    features,
+    fraud_probability,
+    anomaly_score,
+    is_anomaly,
+    graph_risk,
+    graph_flags,
+    sanction_hits: Optional[list[dict[str, str]]] = None,
+) -> dict[str, Any]:
+    hits = sanction_hits or []
+    risk_score = compute_risk_score(fraud_probability, anomaly_score, graph_risk, hits)
     level = risk_level(risk_score)
-    risk_factors = build_risk_factors(features, fraud_probability, anomaly_score, graph_risk, graph_flags)
+    risk_factors = build_risk_factors(features, fraud_probability, anomaly_score, graph_risk, graph_flags, hits)
     is_sim = bool(tx.get("is_simulated", False))
     origin = tx.get("data_origin") or ("simulated" if is_sim else "user_submitted")
     return {
@@ -127,6 +159,7 @@ def analyze_result(tx, features, fraud_probability, anomaly_score, is_anomaly, g
         "anomaly_score": round(float(anomaly_score), 4),
         "is_anomaly": bool(is_anomaly),
         "graph_risk": round(float(graph_risk), 4),
+        "sanction_hits": hits,
         "explanations": [f"{f['factor']}: {f['detail']}" for f in risk_factors],
         "risk_factors": risk_factors,
         "features": {k: float(v) for k, v in features.items()},

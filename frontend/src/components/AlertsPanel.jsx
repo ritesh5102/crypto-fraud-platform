@@ -89,7 +89,13 @@ export default function AlertsPanel({ alerts = [], liveAlert = null, wsStatus = 
         )}
         {filtered.slice(0, 25).map((a, i) => {
           const isHigh = a.risk_level === 'high'
-          const isSim = a.is_simulated !== false && a.data_origin !== 'user_submitted'
+          const origin = a.data_origin || (a.is_simulated === false ? 'user_submitted' : 'simulated')
+          const originLabel =
+            origin === 'onchain_live'
+              ? 'On-Chain Live'
+              : origin === 'user_submitted'
+                ? 'User Submitted'
+                : 'Simulated TX'
           return (
             <div
               key={a.alert_id || i}
@@ -111,11 +117,17 @@ export default function AlertsPanel({ alerts = [], liveAlert = null, wsStatus = 
                   <span className="mono text-xs text-gray-400">
                     {a.transaction_id?.slice(0, 14)}
                   </span>
-                  {isSim && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-gray-400">
-                      Simulated TX
-                    </span>
-                  )}
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded ${
+                      origin === 'onchain_live'
+                        ? 'bg-sky-500/15 text-sky-300'
+                        : origin === 'user_submitted'
+                          ? 'bg-accent/15 text-accent'
+                          : 'bg-white/5 text-gray-400'
+                    }`}
+                  >
+                    {originLabel}
+                  </span>
                 </div>
                 <div className="flex items-center gap-3 text-xs">
                   <span className="text-gray-400">

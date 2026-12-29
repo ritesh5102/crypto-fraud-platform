@@ -51,6 +51,8 @@ export const api = {
     return fetchJSON(`/api/transactions?${q}`)
   },
   analyze: (payload) => fetchJSON('/api/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+  analyzeWallet: (address) =>
+    fetchJSON('/api/analyze/wallet', { method: 'POST', body: JSON.stringify({ address }) }),
   analyzeBatch: (n = 5) => fetchJSON(`/api/analyze/batch?count=${n}`, { method: 'POST' }),
   fraudAlerts: (limit = 30, risk = '', search = '') => {
     const q = new URLSearchParams({ limit })
@@ -60,6 +62,7 @@ export const api = {
   },
   graph: () => fetchJSON('/api/graph'),
   analytics: () => fetchJSON('/api/analytics'),
+  modelMetrics: () => fetchJSON('/api/model-metrics'),
   exportCsv: (risk = '', symbol = '', search = '') => {
     const q = new URLSearchParams()
     if (risk) q.set('risk', risk)

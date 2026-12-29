@@ -6,7 +6,7 @@ import logging
 from typing import Optional
 
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 # pyrefly: ignore [missing-import]
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -26,7 +26,9 @@ from services.data_service import (
 from services.feature_engineering import extract_features
 from services.fraud_model import fraud_model, _generate_synthetic_data
 from services.graph_analysis import graph_analyzer
+from services.onchain_service import OnChainLookupError, fetch_wallet_features
 from services.risk_scoring import analyze_result
+from services.sanctions_service import list_flagged_count, screen_transaction
 from utils.helpers import generate_tx_id, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,26 @@ def seed_initial_data():
     _init_ml()
     if in_memory_tx:
         return
+
+    # Preserve existing MongoDB data if connected and already populated
+    try:
+        if mongodb.ping():
+            existing_tx = mongodb.get_transactions(limit=100)
+            if existing_tx:
+                in_memory_tx.extend(existing_tx)
+                for tx in reversed(existing_tx):
+                    if tx.get("wallet_from") and tx.get("wallet_to"):
+                        graph_analyzer.add_transaction(
+                            tx["wallet_from"], tx["wallet_to"],
+                            float(tx.get("amount", 0)), tx.get("transaction_id", ""),
+                        )
+                existing_alerts = mongodb.get_alerts(limit=100)
+                in_memory_alerts.extend(existing_alerts)
+                logger.info("Loaded %d existing transactions from MongoDB", len(in_memory_tx))
+                return
+    except Exception as exc:
+        logger.debug("Skipping MongoDB preload: %s", exc)
+
     for tx in generate_batch(20, fraud_bias=0.3):
         analyze_transaction(tx)
     logger.info("Seeded %d simulated transactions", len(in_memory_tx))
@@ -82,7 +104,10 @@ def analyze_transaction(tx: dict) -> dict:
     anomaly_score, is_anomaly = _anomaly_detector.predict_score(feat_arr)
     graph_analyzer.add_transaction(tx["wallet_from"], tx["wallet_to"], float(tx["amount"]), tx["transaction_id"])
     graph_risk, graph_flags = graph_analyzer.wallet_risk(tx["wallet_from"])
-    result = analyze_result(tx, feat_dict, fraud_prob, anomaly_score, is_anomaly, graph_risk, graph_flags)
+    sanction_hits = screen_transaction(tx.get("wallet_from"), tx.get("wallet_to"))
+    result = analyze_result(
+        tx, feat_dict, fraud_prob, anomaly_score, is_anomaly, graph_risk, graph_flags, sanction_hits
+    )
     record = {**tx, **result}
     _store_tx(record)
     if result["risk_level"] in ("high", "medium") and result["risk_score"] >= 40:
@@ -116,6 +141,10 @@ class AnalyzeRequest(BaseModel):
     wallet_age_days: float = 30.0
     num_receivers: int = 1
     time_gap_hours: float = 24.0
+
+
+class WalletAnalyzeRequest(BaseModel):
+    address: str = Field(..., min_length=10, max_length=100)
 
 
 def _filter_transactions(
@@ -153,6 +182,7 @@ async def health():
         "demo_mode": settings.demo_mode,
         "transactions_cached": len(in_memory_tx),
         "alerts_cached": len(in_memory_alerts),
+        "sanctions_watchlist_count": list_flagged_count(),
         "environment": settings.environment,
         "timestamp": utc_now_iso(),
     }
@@ -189,7 +219,12 @@ async def transactions(
     except Exception:
         pass
     filtered = _filter_transactions(items, risk=risk, symbol=symbol, search=search)
-    return {"transactions": filtered[:limit], "count": len(filtered[:limit]), "total_matched": len(filtered), "source": source}
+    return {
+        "transactions": filtered[:limit],
+        "count": len(filtered[:limit]),
+        "total_matched": len(filtered),
+        "source": source,
+    }
 
 
 @router.post("/analyze")
@@ -210,6 +245,21 @@ async def analyze(request: Request, body: AnalyzeRequest):
         "data_origin": "user_submitted",
     }
     return analyze_transaction(tx)
+
+
+@router.post("/analyze/wallet")
+@limiter.limit("20/minute")
+async def analyze_wallet(request: Request, body: WalletAnalyzeRequest):
+    try:
+        payload = fetch_wallet_features(body.address)
+    except OnChainLookupError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    for wf, wt, amt, txid in payload.get("counterparty_edges", []):
+        graph_analyzer.add_transaction(wf, wt, amt, txid)
+
+    record = analyze_transaction(payload["tx"])
+    return {**record, "onchain_summary": payload["onchain_summary"]}
 
 
 @router.post("/analyze/batch")
@@ -249,6 +299,14 @@ async def fraud_alerts(
 @router.get("/graph")
 async def wallet_graph():
     return graph_analyzer.to_visualization()
+
+
+@router.get("/model-metrics")
+async def model_metrics():
+    return {
+        **fraud_model.get_metrics(),
+        "sanctions_watchlist_count": list_flagged_count(),
+    }
 
 
 @router.get("/analytics")
