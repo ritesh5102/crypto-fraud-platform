@@ -3,7 +3,7 @@ export const API_BASE = RAW_API_URL.endsWith('/api') ? RAW_API_URL.slice(0, -4) 
 
 export async function fetchJSON(path, options = {}) {
   const controller = new AbortController()
-  const timeoutMs = options.timeoutMs ?? 15000
+  const timeoutMs = options.timeoutMs ?? 65000
   const timer = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
