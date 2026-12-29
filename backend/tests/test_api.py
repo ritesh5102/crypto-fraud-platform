@@ -157,6 +157,19 @@ class TestCryptoFraudAPI(unittest.TestCase):
         self.assertEqual(fa.status_code, 200)
         self.assertIn("alerts", fa.json())
 
+    def test_attack_scenario_simulator(self):
+        ring = self.client.post("/api/simulate/scenario", json={"scenario": "sybil_ring"})
+        self.assertEqual(ring.status_code, 200)
+        rdata = ring.json()
+        self.assertTrue(rdata["is_simulated"])
+        self.assertGreaterEqual(rdata["analyzed"], 5)
+        self.assertGreaterEqual(rdata["alerts_triggered"], 1)
+
+        whale = self.client.post("/api/simulate/scenario", json={"scenario": "normal_whale"})
+        self.assertEqual(whale.status_code, 200)
+        wdata = whale.json()
+        self.assertEqual(wdata["transactions"][0]["risk_level"], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

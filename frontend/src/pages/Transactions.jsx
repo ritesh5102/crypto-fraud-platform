@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { api } from '../services/api'
+import CaseReportModal from '../components/CaseReportModal'
 
 export default function Transactions() {
   const [txs, setTxs] = useState([])
@@ -7,6 +8,7 @@ export default function Transactions() {
   const [symbol, setSymbol] = useState('')
   const [search, setSearch] = useState('')
   const [expandedId, setExpandedId] = useState(null)
+  const [caseTx, setCaseTx] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -166,9 +168,21 @@ export default function Transactions() {
                               </p>
                             </div>
                           </div>
-                          <div className="text-xs text-gray-400 mono flex flex-wrap gap-4">
-                            <span>From: {tx.wallet_from}</span>
-                            <span>To: {tx.wallet_to}</span>
+                          <div className="text-xs text-gray-400 mono flex flex-wrap items-center justify-between gap-4">
+                            <div className="flex flex-wrap gap-4">
+                              <span>From: {tx.wallet_from}</span>
+                              <span>To: {tx.wallet_to}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation()
+                                setCaseTx(tx)
+                              }}
+                              className="btn-primary text-xs py-1 px-3 font-sans"
+                            >
+                              Open Forensic Report / SAR
+                            </button>
                           </div>
                           <div className="space-y-1.5">
                             <p className="text-xs font-semibold text-gray-300">Risk Factor Breakdown</p>
@@ -202,6 +216,7 @@ export default function Transactions() {
           </table>
         )}
       </div>
+      <CaseReportModal tx={caseTx} onClose={() => setCaseTx(null)} />
     </div>
   )
 }

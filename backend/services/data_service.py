@@ -415,3 +415,93 @@ def generate_mock_transaction(fraud_bias: float = 0.2) -> dict[str, Any]:
 
 def generate_batch(count: int = 10, fraud_bias: float = 0.25) -> list[dict]:
     return [generate_mock_transaction(fraud_bias) for _ in range(count)]
+
+
+def generate_attack_scenario(scenario: str) -> tuple[str, list[dict[str, Any]]]:
+    """Generate realistic multi-transaction blockchain attack patterns for live demos."""
+    wallets = _ensure_wallets(60)
+    key = (scenario or "flash_drain").strip().lower()
+    now = utc_now_iso()
+
+    if key == "mixer_layering":
+        hub = generate_wallet_id()
+        txs = []
+        for i in range(6):
+            txs.append({
+                "transaction_id": f"sim_mix_{generate_tx_id()}",
+                "wallet_from": hub,
+                "wallet_to": wallets[(i * 3) % len(wallets)],
+                "amount": float(50000 + i * 10000),
+                "symbol": "ETH",
+                "frequency": 48.0,
+                "wallet_age_days": 1.2,
+                "num_receivers": 18,
+                "time_gap_hours": 0.08,
+                "timestamp": now,
+                "is_simulated": True,
+                "data_origin": "simulated_scenario:mixer_layering",
+            })
+        return "Mixer Fan-Out Layering", txs
+
+    if key == "sybil_ring":
+        ring = [generate_wallet_id() for _ in range(5)]
+        txs = []
+        for i in range(len(ring)):
+            for j in range(1, 3):
+                txs.append({
+                    "transaction_id": f"sim_ring_{generate_tx_id()}",
+                    "wallet_from": ring[i],
+                    "wallet_to": ring[(i + j) % len(ring)],
+                    "amount": float(25000 + i * 5000),
+                    "symbol": "USDT",
+                    "frequency": 36.0,
+                    "wallet_age_days": 3.5,
+                    "num_receivers": 10,
+                    "time_gap_hours": 0.15,
+                    "timestamp": now,
+                    "is_simulated": True,
+                    "data_origin": "simulated_scenario:sybil_ring",
+                })
+        return "Coordinated Sybil Wash Ring", txs
+
+    if key == "normal_whale":
+        custodian = generate_wallet_id()
+        txs = [
+            {
+                "transaction_id": f"sim_whale_{generate_tx_id()}",
+                "wallet_from": custodian,
+                "wallet_to": wallets[0],
+                "amount": 18500.0,
+                "symbol": "BTC",
+                "frequency": 1.5,
+                "wallet_age_days": 420.0,
+                "num_receivers": 1,
+                "time_gap_hours": 36.0,
+                "timestamp": now,
+                "is_simulated": True,
+                "data_origin": "simulated_scenario:normal_whale",
+            }
+        ]
+        return "Mature Institutional Transfer (Low Risk)", txs
+
+    # Default: flash_drain
+    compromised = generate_wallet_id()
+    drainer = "0x59abf3837fa962d6853b4c0a19513aa031fd32b8"
+    txs = [
+        {
+            "transaction_id": f"sim_drain_{generate_tx_id()}",
+            "wallet_from": compromised,
+            "wallet_to": drainer,
+            "amount": 120000.0,
+            "symbol": "ETH",
+            "frequency": 62.0,
+            "wallet_age_days": 2.0,
+            "num_receivers": 15,
+            "time_gap_hours": 0.04,
+            "timestamp": now,
+            "is_simulated": True,
+            "data_origin": "simulated_scenario:flash_drain",
+        }
+        for _ in range(3)
+    ]
+    return "Flash Wallet Drain to Flagged Address", txs

@@ -54,6 +54,8 @@ export const api = {
   analyzeWallet: (address) =>
     fetchJSON('/api/analyze/wallet', { method: 'POST', body: JSON.stringify({ address }) }),
   analyzeBatch: (n = 5) => fetchJSON(`/api/analyze/batch?count=${n}`, { method: 'POST' }),
+  simulateScenario: (scenario) =>
+    fetchJSON('/api/simulate/scenario', { method: 'POST', body: JSON.stringify({ scenario }) }),
   fraudAlerts: (limit = 30, risk = '', search = '') => {
     const q = new URLSearchParams({ limit })
     if (risk) q.set('risk', risk)

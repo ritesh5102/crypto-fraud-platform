@@ -21,6 +21,7 @@ from services.anomaly_detection import AnomalyDetector
 from services.data_service import (
     fetch_live_price,
     fetch_price_history_with_meta,
+    generate_attack_scenario,
     generate_batch,
 )
 from services.feature_engineering import extract_features
@@ -147,6 +148,10 @@ class WalletAnalyzeRequest(BaseModel):
     address: str = Field(..., min_length=10, max_length=100)
 
 
+class ScenarioRequest(BaseModel):
+    scenario: str = Field("flash_drain", pattern="^(flash_drain|mixer_layering|sybil_ring|normal_whale)$")
+
+
 def _filter_transactions(
     items: list[dict],
     risk: Optional[str] = None,
@@ -266,6 +271,25 @@ async def analyze_wallet(request: Request, body: WalletAnalyzeRequest):
 async def analyze_batch(count: int = Query(5, ge=1, le=20)):
     results = [analyze_transaction(tx) for tx in generate_batch(count)]
     return {"analyzed": len(results), "is_simulated": True, "transactions": results}
+
+
+@router.post("/simulate/scenario")
+@limiter.limit("30/minute")
+async def simulate_scenario(request: Request, body: ScenarioRequest):
+    from api.websocket import ws_manager
+    title, raw_txs = generate_attack_scenario(body.scenario)
+    results = [analyze_transaction(tx) for tx in raw_txs]
+    alerts_triggered = [r["alert"] for r in results if r.get("alert")]
+    if alerts_triggered:
+        await ws_manager.broadcast({"type": "fraud_alert", "data": alerts_triggered[0]})
+    return {
+        "scenario": body.scenario,
+        "title": title,
+        "analyzed": len(results),
+        "alerts_triggered": len(alerts_triggered),
+        "is_simulated": True,
+        "transactions": results,
+    }
 
 
 @router.get("/fraud-alerts")

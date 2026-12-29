@@ -3,6 +3,7 @@ import { api, createAlertWebSocket } from '../services/api'
 import PriceChart from '../components/PriceChart'
 import RiskMeter from '../components/RiskMeter'
 import AlertsPanel from '../components/AlertsPanel'
+import CaseReportModal from '../components/CaseReportModal'
 
 const EMPTY_FORM = {
   amount: '75000',
@@ -19,6 +20,13 @@ const SAMPLE_WALLETS = [
   { label: 'BTC Public Address', address: 'bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97' },
 ]
 
+const SCENARIOS = [
+  { id: 'flash_drain', label: 'Flash Drain + Sanctions', desc: 'Compromised wallet draining to flagged address' },
+  { id: 'mixer_layering', label: 'Mixer Fan-Out', desc: 'Rapid split across 18 newly funded addresses' },
+  { id: 'sybil_ring', label: 'Sybil Wash Ring', desc: '5-wallet cyclic cluster (lights up Graph View)' },
+  { id: 'normal_whale', label: 'Legitimate Whale', desc: 'Mature institutional transfer (low false-positive check)' },
+]
+
 export default function Dashboard() {
   const [price, setPrice] = useState(null)
   const [history, setHistory] = useState([])
@@ -30,10 +38,11 @@ export default function Dashboard() {
   const [symbol, setSymbol] = useState('BTC/USDT')
   const [loading, setLoading] = useState(true)
   const [scanning, setScanning] = useState(false)
+  const [scenarioStatus, setScenarioStatus] = useState(null)
   const [error, setError] = useState(null)
   const [wsStatus, setWsStatus] = useState('disconnected')
 
-  const [activeTool, setActiveTool] = useState(null) // 'wallet' | 'custom' | null
+  const [activeTool, setActiveTool] = useState(null) // 'wallet' | 'custom' | 'scenarios' | null
   const [walletAddr, setWalletAddr] = useState('')
   const [walletLoading, setWalletLoading] = useState(false)
   const [walletResult, setWalletResult] = useState(null)
@@ -41,6 +50,7 @@ export default function Dashboard() {
   const [form, setForm] = useState(EMPTY_FORM)
   const [analyzing, setAnalyzing] = useState(false)
   const [analysisResult, setAnalysisResult] = useState(null)
+  const [caseTx, setCaseTx] = useState(null)
 
   const load = useCallback(async () => {
     setError(null)
@@ -102,6 +112,21 @@ export default function Dashboard() {
     }
   }
 
+  const handleScenario = async (scenarioId) => {
+    setScanning(true)
+    setError(null)
+    setScenarioStatus(null)
+    try {
+      const res = await api.simulateScenario(scenarioId)
+      setScenarioStatus(res)
+      await load()
+    } catch (err) {
+      setError(err.message || 'Failed to run scenario simulation')
+    } finally {
+      setScanning(false)
+    }
+  }
+
   const handleWalletScan = async (e) => {
     e.preventDefault()
     if (!walletAddr.trim()) return
@@ -148,7 +173,7 @@ export default function Dashboard() {
         <div>
           <h2 className="text-2xl font-bold">Fraud Intelligence Dashboard</h2>
           <p className="text-xs text-gray-400 mt-1">
-            Market prices and wallet lookups use live public feeds; background stream transactions are clearly tagged as simulated.
+            Market prices and wallet lookups use live public feeds; simulated attack scenarios and demo batches are explicitly tagged.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -169,6 +194,13 @@ export default function Dashboard() {
             onClick={() => setActiveTool(t => (t === 'wallet' ? null : 'wallet'))}
           >
             Inspect Real Wallet
+          </button>
+          <button
+            type="button"
+            className={`text-sm ${activeTool === 'scenarios' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => setActiveTool(t => (t === 'scenarios' ? null : 'scenarios'))}
+          >
+            Attack Simulator
           </button>
           <button
             type="button"
@@ -197,6 +229,53 @@ export default function Dashboard() {
           <button type="button" onClick={load} className="btn-ghost text-xs">
             Retry Now
           </button>
+        </div>
+      )}
+
+      {activeTool === 'scenarios' && (
+        <div className="card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold">Live Attack Typology Simulator</h3>
+              <p className="text-xs text-gray-400">
+                Inject realistic multi-transaction patterns through the full ML + Isolation Forest + NetworkX + Sanctions pipeline.
+              </p>
+            </div>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-accent-warn/15 text-accent-warn">
+              Simulated Demo Scenarios
+            </span>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {SCENARIOS.map(sc => (
+              <button
+                key={sc.id}
+                type="button"
+                disabled={scanning}
+                onClick={() => handleScenario(sc.id)}
+                className="p-3 rounded-xl bg-surface/70 border border-white/10 hover:border-accent/50 text-left transition disabled:opacity-60"
+              >
+                <p className="text-sm font-semibold text-gray-100">{sc.label}</p>
+                <p className="text-xs text-gray-400 mt-1">{sc.desc}</p>
+              </button>
+            ))}
+          </div>
+          {scenarioStatus && (
+            <div className="p-3 rounded-lg bg-surface/60 border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Executed <strong className="text-accent">{scenarioStatus.title}</strong>: {scenarioStatus.analyzed} TXs
+                scored, {scenarioStatus.alerts_triggered} alerts triggered.
+              </span>
+              {scenarioStatus.transactions?.[0] && (
+                <button
+                  type="button"
+                  onClick={() => setCaseTx(scenarioStatus.transactions[0])}
+                  className="text-accent hover:underline font-medium"
+                >
+                  Open Sample Case Report →
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -246,11 +325,20 @@ export default function Dashboard() {
                 <span className="font-bold text-sm">
                   Risk Score: {walletResult.risk_score} ({walletResult.risk_level?.toUpperCase()})
                 </span>
-                <span className="mono text-gray-400">
-                  {walletResult.onchain_summary?.chain} · {walletResult.onchain_summary?.explorer} ·{' '}
-                  {walletResult.onchain_summary?.balance_native} {walletResult.onchain_summary?.chain} ·{' '}
-                  {walletResult.onchain_summary?.total_transactions} total TXs
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="mono text-gray-400">
+                    {walletResult.onchain_summary?.chain} · {walletResult.onchain_summary?.explorer} ·{' '}
+                    {walletResult.onchain_summary?.balance_native} {walletResult.onchain_summary?.chain} ·{' '}
+                    {walletResult.onchain_summary?.total_transactions} total TXs
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCaseTx(walletResult)}
+                    className="text-accent hover:underline font-medium"
+                  >
+                    Open Forensic Report →
+                  </button>
+                </div>
               </div>
               <ul className="list-disc list-inside text-gray-300 space-y-0.5">
                 {(walletResult.explanations || []).map((exp, idx) => (
@@ -347,11 +435,18 @@ export default function Dashboard() {
               {analyzing ? 'Scoring…' : 'Analyze Transaction'}
             </button>
             {analysisResult && (
-              <div className="text-xs flex flex-wrap items-center gap-2">
+              <div className="text-xs flex flex-wrap items-center gap-3">
                 <span className="font-bold">
                   Risk Score: {analysisResult.risk_score} ({analysisResult.risk_level.toUpperCase()})
                 </span>
                 <span className="text-gray-400">· {analysisResult.explanations?.[0]}</span>
+                <button
+                  type="button"
+                  onClick={() => setCaseTx(analysisResult)}
+                  className="text-accent hover:underline font-medium"
+                >
+                  Open Forensic Report →
+                </button>
               </div>
             )}
           </div>
@@ -413,6 +508,7 @@ export default function Dashboard() {
       </div>
 
       <AlertsPanel alerts={alerts} liveAlert={liveAlert} wsStatus={wsStatus} loading={loading} />
+      <CaseReportModal tx={caseTx} onClose={() => setCaseTx(null)} />
     </div>
   )
 }
