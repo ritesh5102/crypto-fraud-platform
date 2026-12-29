@@ -2,42 +2,55 @@ const RAW_API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, 
 export const API_BASE = RAW_API_URL.endsWith('/api') ? RAW_API_URL.slice(0, -4) : RAW_API_URL
 
 export async function fetchJSON(path, options = {}) {
-  const controller = new AbortController()
-  const timeoutMs = options.timeoutMs ?? 65000
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const retries = options.retries ?? (options.method && options.method !== 'GET' ? 0 : 1)
+  let lastError
 
-  try {
-    const res = await fetch(`${API_BASE}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...options.headers },
-      signal: controller.signal,
-      ...options,
-    })
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController()
+    const timeoutMs = options.timeoutMs ?? 65000
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase()
-    if (contentType.includes('text/html')) {
-      throw new Error(
-        'Received HTML instead of JSON from API. Verify VITE_API_URL points to the deployed FastAPI backend.'
-      )
+    try {
+      const res = await fetch(`${API_BASE}${path}`, {
+        headers: { 'Content-Type': 'application/json', ...options.headers },
+        signal: controller.signal,
+        ...options,
+      })
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase()
+      if (contentType.includes('text/html')) {
+        throw new Error(
+          'Received HTML instead of JSON from API. Verify VITE_API_URL points to the deployed FastAPI backend.'
+        )
+      }
+
+      if (!res.ok) {
+        let detail = `API error ${res.status}`
+        try {
+          const body = await res.json()
+          if (body?.detail) detail = `${detail}: ${body.detail}`
+        } catch {}
+        throw new Error(detail)
+      }
+
+      return await res.json()
+    } catch (err) {
+      lastError =
+        err.name === 'AbortError'
+          ? new Error('Request timed out (backend may be waking up on Render Free). Retry in a few seconds.')
+          : err
+
+      const isTransientNetwork = err instanceof TypeError || err.name === 'AbortError'
+      if (attempt < retries && isTransientNetwork) {
+        await new Promise(r => setTimeout(r, 900))
+        continue
+      }
+      throw lastError
+    } finally {
+      clearTimeout(timer)
     }
-
-    if (!res.ok) {
-      let detail = `API error ${res.status}`
-      try {
-        const body = await res.json()
-        if (body?.detail) detail = `${detail}: ${body.detail}`
-      } catch {}
-      throw new Error(detail)
-    }
-
-    return await res.json()
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      throw new Error('Request timed out (backend may be waking up on Render Free). Retry in a few seconds.')
-    }
-    throw err
-  } finally {
-    clearTimeout(timer)
   }
+  throw lastError
 }
 
 export const api = {

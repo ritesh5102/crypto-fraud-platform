@@ -55,23 +55,38 @@ export default function Dashboard() {
   const load = useCallback(async () => {
     setError(null)
     try {
-      const [p, a, an] = await Promise.all([
+      const results = await Promise.allSettled([
         api.livePrice(symbol),
         api.fraudAlerts(30),
         api.analytics(),
       ])
-      setPrice(p.current)
-      setHistory(p.history || [])
-      setHistoryMeta({
-        source: p.history_source || p.current?.source || '',
-        isSimulated: Boolean(p.history_is_simulated ?? p.current?.is_simulated),
-      })
-      setAlerts(a.alerts || [])
-      setAvgRisk(an.avg_risk || 0)
-      setStats({
-        total: an.total_transactions || 0,
-        simulated: an.simulated_transactions || 0,
-      })
+      const [pRes, aRes, anRes] = results
+
+      if (pRes.status === 'fulfilled') {
+        const p = pRes.value
+        setPrice(p.current)
+        setHistory(p.history || [])
+        setHistoryMeta({
+          source: p.history_source || p.current?.source || '',
+          isSimulated: Boolean(p.history_is_simulated ?? p.current?.is_simulated),
+        })
+      }
+      if (aRes.status === 'fulfilled') {
+        setAlerts(aRes.value.alerts || [])
+      }
+      if (anRes.status === 'fulfilled') {
+        const an = anRes.value
+        setAvgRisk(an.avg_risk || 0)
+        setStats({
+          total: an.total_transactions || 0,
+          simulated: an.simulated_transactions || 0,
+        })
+      }
+
+      const firstFailure = results.find(r => r.status === 'rejected')
+      if (firstFailure) {
+        setError(firstFailure.reason?.message || 'Partial backend refresh error')
+      }
     } catch (err) {
       setError(err.message || 'Failed to reach backend API')
     } finally {
